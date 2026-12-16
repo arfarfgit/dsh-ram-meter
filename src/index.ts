@@ -42,7 +42,7 @@ export const CONFIG_ROUTE = '/dsh-ram/config'
  *   `return record === undefined ? { rejection: 401 } : { peer: record.peer }`
  */
 export interface ConnectionGate {
-  admit(request: IncomingMessage): { readonly rejection: 401 | 403 } | { readonly peer: unknown }
+  admit(request: IncomingMessage): { readonly rejection: 401 | 403 | 503 } | { readonly peer: unknown }
 }
 
 /**
@@ -93,7 +93,10 @@ function admit(req: IncomingMessage, res: ServerResponse, connection: Connection
   // Same fence as /api: a reverse proxy that rewrites the peer address cannot satisfy it.
   const admission = connection.admit(req)
   if ('rejection' in admission) {
-    reject(res, admission.rejection, admission.rejection === 401 ? 'unauthorized' : 'forbidden', isHead(req))
+    const message = admission.rejection === 401
+      ? 'unauthorized'
+      : admission.rejection === 503 ? 'unavailable' : 'forbidden'
+    reject(res, admission.rejection, message, isHead(req))
     return false
   }
   return true
@@ -158,30 +161,32 @@ export interface HostContext {
     register(route: {
       kind: 'exact'
       path: string
+      auth?: 'required'
       handler(req: IncomingMessage, res: ServerResponse): void
     }): () => void
   }
   /** The host's Connection service; `admit` is the same fence the `/api` transport uses. */
   readonly connection: ConnectionGate
+  /** Cordis inject: all entries are required, so the list is built against the running host. */
+  inject(dependencies: readonly string[], callback: (ctx: HostContext) => void): unknown
+  /** Cordis service lookup without an inject requirement; `undefined` when the service is absent. */
+  get(service: string): unknown
   effect(effect: () => (() => void) | void, label?: string): void
   readonly logger?: { info?(message: string): void }
 }
 
-/** Services required before this plugin can activate: no Web server, no credential fence, no routes. */
-export const inject = ['webServer', 'connection']
-
 /**
- * Register the routes for one host lifetime.
- * @param ctx - host context providing the Web server and Connection services.
- * @param config - raw row config; validated and clamped here.
+ * No static services: the route-owning fiber is declared dynamically in `apply`, because the
+ * inject list differs between host releases.
  */
-export function apply(ctx: HostContext, config?: unknown): void {
-  const resolved = resolveMeterConfig(config)
+export const inject: string[] = []
 
+function registerRoutes(ctx: HostContext, resolved: MeterConfig): void {
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'exact',
       path: ROUTE,
+      auth: 'required',
       handler: createStatsHandler(ctx.connection),
     }),
     `dsh-ram-meter: GET ${ROUTE}`,
@@ -190,6 +195,7 @@ export function apply(ctx: HostContext, config?: unknown): void {
     () => ctx.webServer.register({
       kind: 'exact',
       path: CONFIG_ROUTE,
+      auth: 'required',
       handler: createConfigHandler(resolved, ctx.connection),
     }),
     `dsh-ram-meter: GET ${CONFIG_ROUTE}`,
@@ -200,6 +206,28 @@ export function apply(ctx: HostContext, config?: unknown): void {
   } catch {
     // Logging is optional; a missing logger must never break activation.
   }
+}
+
+/**
+ * Register the routes for one host lifetime.
+ * @param ctx - host context providing the Web server and Connection services.
+ * @param config - raw row config; validated and clamped here.
+ */
+export function apply(ctx: HostContext, config?: unknown): void {
+  const resolved = resolveMeterConfig(config)
+  ctx.inject(['webServer', 'connection'], (connectionCtx) => {
+    // DSH 0.3.0 splits credential verification into `connection.authentication`, which
+    // `connection.admit()` reads; Cordis 4.x inject entries are all required, so declaring it
+    // unconditionally would leave this fiber inactive on 0.2.2-rc.3. Probe without requiring it
+    // and add it to the route-owning fiber only on a host that provides it.
+    if (connectionCtx.get('connection.authentication') !== undefined) {
+      connectionCtx.inject(['webServer', 'connection', 'connection.authentication'], (routeCtx) => {
+        registerRoutes(routeCtx, resolved)
+      })
+    } else {
+      registerRoutes(connectionCtx, resolved)
+    }
+  })
 }
 
 export { Config } from './config'

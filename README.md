@@ -46,15 +46,22 @@ dsh plugin --profile <name> add @npmghost/dsh-ram-meter
 Or, from a packed tarball, inside the profile directory:
 
 ```sh
-pnpm add ./npmghost-dsh-ram-meter-0.1.3.tgz
+pnpm add ./npmghost-dsh-ram-meter-0.1.4.tgz
 ```
 
 Then add the bundle to the profile's `dsh.profile.bundles` list — Plugin Manager's **Add plugin**
 does both steps for you — and restart the host so the Client loads the new bundle generation.
 
-Requirements: DeepSeek Harness `>=0.2.2-rc.2 <0.3.0` (the `engines.dsh` field). The package has no
-runtime dependencies: the Host half imports only `node:v8`, and the Client half receives React from
-the page's module table.
+Requirements: DeepSeek Harness `>=0.2.2-rc.2 <0.3.0-0 || >=0.3.0-rc.2 <0.4.0` (the `engines.dsh`
+field). Verified on 0.2.2-rc.3 and 0.3.0-rc.3 (stock). The package has no runtime
+dependencies: the Host half imports only `node:v8`, and the Client half receives React from the
+page's module table.
+
+On DSH 0.3.x the Host's `connection.admit()` reads a separate `connection.authentication` service.
+The plugin's route-owning fiber declares that service in its dynamic inject list only when
+`ctx.get('connection.authentication')` finds it, so the same package also loads and stays active on
+0.2.2-rc.3, where the connection service is self-contained and Cordis 4.1 treats every inject entry
+as required.
 
 ## Configuration
 

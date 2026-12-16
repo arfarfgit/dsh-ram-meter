@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.4
+
+DSH 0.3.0 compatibility.
+
+- The Host entry no longer statically injects `webServer`/`connection`. It waits for those two
+  through a dynamic `ctx.inject`, probes `ctx.get('connection.authentication')`, and declares that
+  service in the route-owning fiber's inject list only when the running host provides it. On 0.3.x
+  `connection.admit()` reads `connection.authentication`; declaring it unconditionally would leave
+  the fiber inactive on 0.2.2-rc.3, where Cordis 4.1 treats every inject entry as required.
+- Both routes stay fenced through `connection.admit()` (via the route fiber that carries the
+  authentication dependency) and declare `auth: 'required'` for hosts that apply route policy at
+  the Web server. A 503 rejection is reported as `unavailable`.
+- The built `lib/client.js` is wrapped in an IIFE by `scripts/wrap-client.mjs` (run by `npm run
+  build`), so its top-level declarations no longer land in the page's global lexical scope and a
+  hot-swapped bundle cannot throw `Identifier PLACEMENTS has already been declared`.
+- `engines.dsh` and the `@deepseek-ai/dsh-*` peers now cover `>=0.2.2-rc.2 <0.3.0-0 || >=0.3.0-rc.2
+  <0.4.0`; the `@deepseek-ai/cordis` peer accepts both 4.1.x and 4.2.x (`>=4.1.0 <4.3.0`).
+- Verified on 0.2.2-rc.3 and 0.3.0-rc.3.
+
 ## 0.1.3
 
 Security, protocol and state-machine fixes. `GET /dsh-ram` and `/dsh-ram/config` now require the same

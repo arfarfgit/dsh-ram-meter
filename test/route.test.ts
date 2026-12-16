@@ -7,14 +7,17 @@ import {
   apply,
   createConfigHandler,
   createStatsHandler,
+  inject,
   readMemorySample,
   type ConnectionGate,
+  type HostContext,
 } from '../src/index'
 import { resolveMeterConfig } from '../src/config'
 
 interface RegisteredRoute {
   kind: string
   path: string
+  auth?: string
   handler: (req: IncomingMessage, res: ServerResponse) => void
 }
 
@@ -31,10 +34,12 @@ const UNAUTHORIZED: ConnectionGate = { admit: () => ({ rejection: 401 }) }
 /** A gate that refuses with 403, as it does for an untrusted Host/Origin. */
 const FORBIDDEN: ConnectionGate = { admit: () => ({ rejection: 403 }) }
 
-function makeContext(connection: ConnectionGate = ALLOWED) {
+function makeContext(connection: ConnectionGate = ALLOWED, options: { authentication?: boolean } = {}) {
   const routes: RegisteredRoute[] = []
   const effects: { label: string | undefined; disposer: unknown }[] = []
-  const context = {
+  const injectCalls: string[][] = []
+  const authentication = options.authentication === true ? { authenticate: () => ({ peer: {} }) } : undefined
+  const context: HostContext = {
     webServer: {
       register(route: RegisteredRoute) {
         routes.push(route)
@@ -45,12 +50,19 @@ function makeContext(connection: ConnectionGate = ALLOWED) {
       },
     },
     connection,
+    inject(dependencies, callback) {
+      injectCalls.push([...dependencies])
+      callback(context)
+    },
+    get(service: string) {
+      return service === 'connection.authentication' ? authentication : undefined
+    },
     effect(effect: () => (() => void) | void, label?: string) {
       effects.push({ label, disposer: effect() })
     },
     logger: { info() {} },
   }
-  return { context, routes, effects }
+  return { context, routes, effects, injectCalls }
 }
 
 function request(options: { method?: string; remoteAddress?: string } = {}): IncomingMessage {
@@ -93,6 +105,24 @@ function routeOf(routes: RegisteredRoute[], path: string): RegisteredRoute {
 }
 
 describe('authentication fence', () => {
+  it('declares no static inject and adds connection.authentication only when the host provides it', () => {
+    expect(inject).toEqual([])
+
+    const legacy = makeContext(ALLOWED)
+    apply(legacy.context, undefined)
+    expect(legacy.injectCalls).toEqual([['webServer', 'connection']])
+    expect(legacy.routes).toHaveLength(2)
+    expect(legacy.routes.every(route => route.auth === 'required')).toBe(true)
+
+    const modern = makeContext(ALLOWED, { authentication: true })
+    apply(modern.context, undefined)
+    expect(modern.injectCalls).toEqual([
+      ['webServer', 'connection'],
+      ['webServer', 'connection', 'connection.authentication'],
+    ])
+    expect(modern.routes).toHaveLength(2)
+  })
+
   it('requires the connection credential: no credential is 401 and no memory numbers', () => {
     const { context, routes } = makeContext(UNAUTHORIZED)
     apply(context, undefined)
